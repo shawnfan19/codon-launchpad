@@ -1,0 +1,2 @@
+[console_scripts]
+submit = slurm_submit.cli:main
