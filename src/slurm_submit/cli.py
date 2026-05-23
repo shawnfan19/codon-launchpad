@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 import sys
 import subprocess
+import shlex
 from typing import Optional
 from omegaconf import OmegaConf
 import math
@@ -89,20 +90,16 @@ def build_header(run_cfg: RunConfig) -> str:
         header += sbatch + parse_gpu(run_cfg.gpu_num, run_cfg.gpu_type) + "\n"
     
     if run_cfg.job_name is not None:
-        job_name_flag = f"-J={run_cfg.job_name}"
-        header += sbatch + job_name_flag + "\n"
-    
+        header += sbatch + f"--job-name={run_cfg.job_name}" + "\n"
+
     if run_cfg.cpu_num is not None:
-        cpu_flag = f"-c={int(run_cfg.cpu_num)}"
-        header += sbatch + cpu_flag + "\n"
-    
+        header += sbatch + f"--cpus-per-task={int(run_cfg.cpu_num)}" + "\n"
+
     if run_cfg.task_num is not None:
-        task_flag = f"-n={int(run_cfg.task_num)}"
-        header += sbatch + task_flag + "\n"
-    
+        header += sbatch + f"--ntasks={int(run_cfg.task_num)}" + "\n"
+
     if run_cfg.node_num is not None:
-        node_flag = f"-N={int(run_cfg.node_num)}"
-        header += sbatch + node_flag + "\n"
+        header += sbatch + f"--nodes={int(run_cfg.node_num)}" + "\n"
     
     stderr_flag = f"--error={run_cfg.stderr}"
     header += sbatch + stderr_flag + "\n"
@@ -120,10 +117,17 @@ def build_header(run_cfg: RunConfig) -> str:
 
 
 def main():
-    
+
+    argv = sys.argv[1:]
+    if "--" in argv:
+        i = argv.index("--")
+        script_args, launcher_args = argv[:i], argv[i + 1:]
+    else:
+        script_args, launcher_args = argv, []
+
     default_cfg = OmegaConf.structured(RunConfig)
-    cli_cfg = OmegaConf.from_cli()
-    
+    cli_cfg = OmegaConf.from_cli(launcher_args)
+
     if hasattr(cli_cfg, "config"):
         file_cfg = OmegaConf.load(cli_cfg.config)
         del cli_cfg.config
@@ -132,6 +136,9 @@ def main():
 
     cfg = OmegaConf.merge(default_cfg, file_cfg, cli_cfg) # type: ignore
     cfg: RunConfig = OmegaConf.to_object(cfg) # type: ignore
+
+    if script_args:
+        cfg.script_with_args = " ".join(script_args)
     
     header = build_header(cfg)
 
@@ -163,8 +170,7 @@ def main():
     with os.fdopen(fd, 'w') as f:
         f.writelines(script_lines)
     print(f"submit script written to {tmp_path}")
-    os.chmod(tmp_path, 0o755)   
-    sbatch_command = f"sbatch {tmp_path}"
+    os.chmod(tmp_path, 0o755)
     print_command = f"[gpu:{cfg.gpu};gpu_type:{cfg.gpu_type};gpu_num:{cfg.gpu_num};time:{cfg.time};memory:{cfg.memory}]"
     print_command += " " + python_command 
     
@@ -172,7 +178,7 @@ def main():
     if cfg.overrides is not None:
         print(f"loading overrides from {cfg.overrides}")
         with open(cfg.overrides, "r") as f:
-            overrides = yaml.safe_load(f)
+            overrides = yaml.safe_load(f) or []
 
     if len(overrides) > 0:
 
@@ -186,23 +192,25 @@ def main():
             parsed_overrides = [" ".join(override) for override in parsed_overrides]
         else:
             raise ValueError
-        
-        for override in parsed_overrides:
-            try:
-                print(print_command + f" '{override}'")
-                if not cfg.dry:
-                    subprocess.run(sbatch_command + f" '{override}'", check=True, shell=True)
-            except subprocess.CalledProcessError as e:
-                print(f"Script exited with error: {e.returncode}")
-                sys.exit(e.returncode)
+
+        submissions = [(override, ["sbatch", tmp_path, *shlex.split(override)]) for override in parsed_overrides]
     else:
-        try:
-            print(print_command)
+        submissions = [(None, ["sbatch", tmp_path])]
+
+    try:
+        for override, args in submissions:
+            print(print_command + (f" {override}" if override is not None else ""))
             if not cfg.dry:
-                subprocess.run(sbatch_command, check=True, shell=True)
-        except subprocess.CalledProcessError as e:
-            print(f"Script exited with error: {e.returncode}")
-            sys.exit(e.returncode)
+                subprocess.run(args, check=True)
+    except subprocess.CalledProcessError as e:
+        print(f"Script exited with error: {e.returncode}")
+        print(f"submit script kept at {tmp_path} for inspection")
+        sys.exit(e.returncode)
+
+    if cfg.dry:
+        print(f"(dry) submit script kept at {tmp_path}")
+    else:
+        os.unlink(tmp_path)
 
 
 if __name__ == "__main__":
