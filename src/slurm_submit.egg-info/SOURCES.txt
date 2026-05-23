@@ -1,9 +1,0 @@
-pyproject.toml
-src/slurm_submit/__init__.py
-src/slurm_submit/cli.py
-src/slurm_submit.egg-info/PKG-INFO
-src/slurm_submit.egg-info/SOURCES.txt
-src/slurm_submit.egg-info/dependency_links.txt
-src/slurm_submit.egg-info/entry_points.txt
-src/slurm_submit.egg-info/requires.txt
-src/slurm_submit.egg-info/top_level.txt

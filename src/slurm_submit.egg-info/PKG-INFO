@@ -1,7 +1,0 @@
-Metadata-Version: 2.4
-Name: slurm-submit
-Version: 0.1.0
-Summary: SLURM job submission helper
-Requires-Python: >=3.10
-Requires-Dist: omegaconf
-Requires-Dist: pyyaml
