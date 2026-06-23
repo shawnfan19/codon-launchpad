@@ -112,8 +112,41 @@ def build_header(run_cfg: RunConfig) -> str:
     if run_cfg.partition is not None:
         partition_flag = f"--partition={Partition(run_cfg.partition).value}"
         header += sbatch + partition_flag + "\n"
-    
+
     return header
+
+
+def flatten_sweep(node: dict, prefix: str = "") -> dict:
+
+    flat = {}
+    for k, v in node.items():
+        key = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, dict):
+            flat.update(flatten_sweep(v, key))
+        else:
+            flat[key] = v
+    return flat
+
+
+def parse_sweep(flag: str, source) -> list[str]:
+
+    if isinstance(source, str):
+        with open(source, "r") as f:
+            values = yaml.safe_load(f)
+    else:
+        values = source
+
+    if isinstance(values, dict):
+        values = list(values.values())
+
+    if not isinstance(values, list) or len(values) == 0:
+        raise ValueError(f"sweep values for '{flag}' must be a non-empty list or dict")
+
+    for v in values:
+        if isinstance(v, (dict, list)):
+            raise ValueError(f"sweep value {v!r} for '{flag}' must be a scalar, not a nested dict/list")
+
+    return [f"{flag}={shlex.quote('null' if v is None else str(v))}" for v in values]
 
 
 def main():
@@ -133,6 +166,26 @@ def main():
         del cli_cfg.config
     else:
         file_cfg = default_cfg
+
+    sweeps = {}
+    if hasattr(cli_cfg, "sweep"):
+        if not OmegaConf.is_dict(cli_cfg.sweep):
+            raise ValueError(
+                "sweep expects sweep.<flag>=<values.yaml>, e.g. sweep.blood=biomarkers.yaml"
+            )
+        sweeps = flatten_sweep(OmegaConf.to_object(cli_cfg.sweep)) # type: ignore
+        raw_keys = {
+            a[len("sweep."):].split("=", 1)[0]
+            for a in launcher_args
+            if a.startswith("sweep.") and "=" in a
+        }
+        lost = raw_keys - set(sweeps)
+        if lost:
+            raise ValueError(
+                f"conflicting sweep flags {sorted(lost)}: "
+                "a sweep key cannot also be a prefix of another sweep key"
+            )
+        del cli_cfg.sweep
 
     cfg = OmegaConf.merge(default_cfg, file_cfg, cli_cfg) # type: ignore
     cfg: RunConfig = OmegaConf.to_object(cfg) # type: ignore
@@ -157,7 +210,7 @@ def main():
         f"echo 'activate env:'\n",
         f"echo $PYTHON_ENV\n",
         f"micromamba activate $PYTHON_ENV\n",
-        python_command + " $@\n"
+        python_command + " \"$@\"\n"
     ]
 
     tmp_dir = "/dev/shm" if os.path.exists("/dev/shm") else "."
@@ -180,19 +233,26 @@ def main():
         with open(cfg.overrides, "r") as f:
             overrides = yaml.safe_load(f) or []
 
+    axes = []
     if len(overrides) > 0:
 
         if isinstance(overrides, list):
-            parsed_overrides = overrides
+            axes.append(overrides)
         elif isinstance(overrides, dict):
-            parsed_overrides = list()
             for k, vs in overrides.items():
-                parsed_overrides.append([f"{k}={v}" for v in vs])
-            parsed_overrides = list(itertools.product(*parsed_overrides))
-            parsed_overrides = [" ".join(override) for override in parsed_overrides]
+                if not isinstance(vs, list) or len(vs) == 0:
+                    raise ValueError(f"override values for '{k}' must be a non-empty list")
+                axes.append([f"{k}={v}" for v in vs])
         else:
             raise ValueError
 
+    for flag, source in sweeps.items():
+        if isinstance(source, str):
+            print(f"loading sweep values for '{flag}' from {source}")
+        axes.append(parse_sweep(flag, source))
+
+    if len(axes) > 0:
+        parsed_overrides = [" ".join(combo) for combo in itertools.product(*axes)]
         submissions = [(override, ["sbatch", tmp_path, *shlex.split(override)]) for override in parsed_overrides]
     else:
         submissions = [(None, ["sbatch", tmp_path])]
