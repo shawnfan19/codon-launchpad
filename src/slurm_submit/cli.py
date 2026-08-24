@@ -195,23 +195,42 @@ def main():
     
     header = build_header(cfg)
 
-    python_command = f"python {cfg.script_with_args}"
-    if cfg.gpu and (cfg.gpu_num > 1):
-        python_command = f"torchrun --standalone --nproc-per-node={cfg.gpu_num} {cfg.script_with_args}"
-    
-    script_lines = [
-        "#!/bin/bash\n",
-        header + "\n",
-        "source ~/.bashrc\n",
-        "set -a\n",
-        "source .env\n",
-        "set +a\n",
-        f"module load cuda/{cfg.cuda_version}\n",
-        f"echo 'activate env:'\n",
-        f"echo $PYTHON_ENV\n",
-        f"micromamba activate $PYTHON_ENV\n",
-        python_command + " \"$@\"\n"
-    ]
+    payload = shlex.split(cfg.script_with_args)
+    is_bash = bool(payload) and payload[0].endswith(".sh")
+
+    if is_bash:
+        if cfg.gpu and (cfg.gpu_num > 1):
+            raise ValueError("gpu_num > 1 uses torchrun, which is python-only; a bash payload must manage its own parallelism")
+        if sweeps:
+            raise ValueError("sweeps emit key=value tokens, which a bash payload is not assumed to parse; pass trailing args after the .sh file instead")
+        with open(payload[0], "r") as f:
+            body = f.read()
+        command = f"bash {cfg.script_with_args}"
+        payload_args = payload[1:]
+        # ponytail: .sh body is pasted verbatim under the header (assumed header-less)
+        script_lines = [
+            "#!/bin/bash\n",
+            header + "\n",
+            body,
+        ]
+    else:
+        command = f"python {cfg.script_with_args}"
+        if cfg.gpu and (cfg.gpu_num > 1):
+            command = f"torchrun --standalone --nproc-per-node={cfg.gpu_num} {cfg.script_with_args}"
+        payload_args = []
+        script_lines = [
+            "#!/bin/bash\n",
+            header + "\n",
+            "source ~/.bashrc\n",
+            "set -a\n",
+            "source .env\n",
+            "set +a\n",
+            f"module load cuda/{cfg.cuda_version}\n",
+            f"echo 'activate env:'\n",
+            f"echo $PYTHON_ENV\n",
+            f"micromamba activate $PYTHON_ENV\n",
+            command + " \"$@\"\n"
+        ]
 
     tmp_dir = "/dev/shm" if os.path.exists("/dev/shm") else "."
     fd, tmp_path = tempfile.mkstemp(
@@ -225,7 +244,7 @@ def main():
     print(f"submit script written to {tmp_path}")
     os.chmod(tmp_path, 0o755)
     print_command = f"[gpu:{cfg.gpu};gpu_type:{cfg.gpu_type};gpu_num:{cfg.gpu_num};time:{cfg.time};memory:{cfg.memory}]"
-    print_command += " " + python_command 
+    print_command += " " + command
     
     overrides = []
     if cfg.overrides is not None:
@@ -253,9 +272,9 @@ def main():
 
     if len(axes) > 0:
         parsed_overrides = [" ".join(combo) for combo in itertools.product(*axes)]
-        submissions = [(override, ["sbatch", tmp_path, *shlex.split(override)]) for override in parsed_overrides]
+        submissions = [(override, ["sbatch", tmp_path, *payload_args, *shlex.split(override)]) for override in parsed_overrides]
     else:
-        submissions = [(None, ["sbatch", tmp_path])]
+        submissions = [(None, ["sbatch", tmp_path, *payload_args])]
 
     try:
         for override, args in submissions:
