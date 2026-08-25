@@ -41,7 +41,6 @@ class Partition(Enum):
 class RunConfig:
     dry: bool = False
     script_with_args: str = "apps/train.py"
-    overrides: str | None = None
     memory: int = 32
     time: float = 3.0
     job_name: Optional[str] = None
@@ -246,39 +245,21 @@ def main():
     print_command = f"[gpu:{cfg.gpu};gpu_type:{cfg.gpu_type};gpu_num:{cfg.gpu_num};time:{cfg.time};memory:{cfg.memory}]"
     print_command += " " + command
     
-    overrides = []
-    if cfg.overrides is not None:
-        print(f"loading overrides from {cfg.overrides}")
-        with open(cfg.overrides, "r") as f:
-            overrides = yaml.safe_load(f) or []
-
     axes = []
-    if len(overrides) > 0:
-
-        if isinstance(overrides, list):
-            axes.append(overrides)
-        elif isinstance(overrides, dict):
-            for k, vs in overrides.items():
-                if not isinstance(vs, list) or len(vs) == 0:
-                    raise ValueError(f"override values for '{k}' must be a non-empty list")
-                axes.append([f"{k}={v}" for v in vs])
-        else:
-            raise ValueError
-
     for flag, source in sweeps.items():
         if isinstance(source, str):
             print(f"loading sweep values for '{flag}' from {source}")
         axes.append(parse_sweep(flag, source))
 
     if len(axes) > 0:
-        parsed_overrides = [" ".join(combo) for combo in itertools.product(*axes)]
-        submissions = [(override, ["sbatch", tmp_path, *payload_args, *shlex.split(override)]) for override in parsed_overrides]
+        combos = [" ".join(combo) for combo in itertools.product(*axes)]
+        submissions = [(combo, ["sbatch", tmp_path, *payload_args, *shlex.split(combo)]) for combo in combos]
     else:
         submissions = [(None, ["sbatch", tmp_path, *payload_args])]
 
     try:
-        for override, args in submissions:
-            print(print_command + (f" {override}" if override is not None else ""))
+        for combo, args in submissions:
+            print(print_command + (f" {combo}" if combo is not None else ""))
             if not cfg.dry:
                 subprocess.run(args, check=True)
     except subprocess.CalledProcessError as e:
