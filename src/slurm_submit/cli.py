@@ -52,6 +52,7 @@ class RunConfig:
     gpu_type: None | str = None
     cuda_version: str = "11.8.0"
     partition: Optional[str] = None
+    exclude: Optional[str] = None
     stdout: str = "slurm/slurm-%j.out"
     stderr: str = "slurm/slurm-%j.err"
     mail_type: Optional[str] = None
@@ -111,6 +112,9 @@ def build_header(run_cfg: RunConfig) -> str:
     if run_cfg.partition is not None:
         partition_flag = f"--partition={Partition(run_cfg.partition).value}"
         header += sbatch + partition_flag + "\n"
+
+    if run_cfg.exclude is not None:
+        header += sbatch + f"--exclude={run_cfg.exclude}" + "\n"
 
     return header
 
