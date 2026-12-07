@@ -53,6 +53,8 @@ class RunConfig:
     cuda_version: str = "11.8.0"
     partition: Optional[str] = None
     exclude: Optional[str] = None
+    # sbatch --dependency, raw Slurm syntax: afterok:123:124, afterany:123, singleton
+    dependency: Optional[str] = None
     stdout: str = "slurm/slurm-%j.out"
     stderr: str = "slurm/slurm-%j.err"
     mail_type: Optional[str] = None
@@ -115,6 +117,12 @@ def build_header(run_cfg: RunConfig) -> str:
 
     if run_cfg.exclude is not None:
         header += sbatch + f"--exclude={run_cfg.exclude}" + "\n"
+
+    if run_cfg.dependency is not None:
+        header += sbatch + f"--dependency={run_cfg.dependency}" + "\n"
+        # a parent that fails cancels this job, rather than leaving it pending
+        # forever as DependencyNeverSatisfied
+        header += sbatch + "--kill-on-invalid-dep=yes" + "\n"
 
     return header
 
@@ -255,19 +263,27 @@ def main():
             print(f"loading sweep values for '{flag}' from {source}")
         axes.append(parse_sweep(flag, source))
 
+    # --parsable: sbatch prints the bare job id ("id;cluster" on a federation)
+    sbatch = ["sbatch", "--parsable", tmp_path, *payload_args]
     if len(axes) > 0:
         combos = [" ".join(combo) for combo in itertools.product(*axes)]
-        submissions = [(combo, ["sbatch", tmp_path, *payload_args, *shlex.split(combo)]) for combo in combos]
+        submissions = [(combo, [*sbatch, *shlex.split(combo)]) for combo in combos]
     else:
-        submissions = [(None, ["sbatch", tmp_path, *payload_args])]
+        submissions = [(None, sbatch)]
 
+    ids = []
     try:
         for combo, args in submissions:
             print(print_command + (f" {combo}" if combo is not None else ""))
             if not cfg.dry:
-                subprocess.run(args, check=True)
+                out = subprocess.run(args, check=True, capture_output=True, text=True).stdout
+                ids.append(out.strip().split(";")[0])
+                print(f"Submitted batch job {ids[-1]}")
     except subprocess.CalledProcessError as e:
         print(f"Script exited with error: {e.returncode}")
+        print(e.stderr, end="")
+        if ids:
+            print(f"submitted before the error: {':'.join(ids)}")
         print(f"submit script kept at {tmp_path} for inspection")
         sys.exit(e.returncode)
 
@@ -275,6 +291,9 @@ def main():
         print(f"(dry) submit script kept at {tmp_path}")
     else:
         os.unlink(tmp_path)
+        # last line, bare: ids=$(submit ... | tail -1) chains the next stage with
+        # dependency=afterok:$ids
+        print(":".join(ids))
 
 
 if __name__ == "__main__":
