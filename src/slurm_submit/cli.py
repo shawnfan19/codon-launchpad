@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 import sys
 import subprocess
@@ -160,9 +161,64 @@ def parse_sweep(flag: str, source) -> list[str]:
     return [f"{flag}={shlex.quote('null' if v is None else str(v))}" for v in values]
 
 
+# one line per submitted job: job id, submit time, script with its args
+LEDGER = "slurm/submitted.tsv"
+# sacct states of a job that may still complete
+UNFINISHED = {"PENDING", "RUNNING", "SUSPENDED", "COMPLETING", "REQUEUED", "RESIZING"}
+
+
+def ledger(args: list[str]) -> None:
+
+    if args == ["clear"]:
+        if os.path.exists(LEDGER):
+            os.remove(LEDGER)
+        print(f"cleared {LEDGER}")
+        return
+    if args != ["print"]:
+        sys.exit("usage: submit ledger print | submit ledger clear")
+
+    jobs = []
+    if os.path.exists(LEDGER):
+        with open(LEDGER, "r") as f:
+            jobs = [line.rstrip("\n").split("\t", 2) for line in f if line.strip()]
+    if not jobs:
+        print("ledger is empty")
+        return
+
+    # -X: one row per job, no steps; -j alone searches the whole accounting history
+    out = subprocess.run(
+        ["sacct", "-X", "-n", "-P", "-o", "JobID,State,Elapsed", "-j", ",".join(j[0] for j in jobs)],
+        check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout
+    states = {}
+    for line in out.splitlines():
+        job_id, state, elapsed = line.split("|")
+        states[job_id] = (state.split()[0], elapsed)  # "CANCELLED by 1234" -> CANCELLED
+
+    completed, unfinished, bad = 0, 0, []
+    for job_id, _, command in jobs:
+        # a job sacct has no record of is listed, not assumed to be fine
+        state, elapsed = states.get(job_id, ("UNKNOWN", ""))
+        if state == "COMPLETED":
+            completed += 1
+        elif state in UNFINISHED:
+            unfinished += 1
+        else:
+            bad.append((job_id, state, elapsed, command))
+
+    print(f"{len(bad)} of {len(jobs)} jobs did not complete")
+    for job_id, state, elapsed, command in bad:
+        print(f"  {job_id}  {state:<13}  {elapsed:>10}  {command}")
+    print(f"{completed} completed, {unfinished} pending or running")
+
+
 def main():
 
     argv = sys.argv[1:]
+    if argv[:1] == ["ledger"]:
+        ledger(argv[1:])
+        return
+
     if "--" in argv:
         i = argv.index("--")
         script_args, launcher_args = argv[:i], argv[i + 1:]
@@ -279,6 +335,11 @@ def main():
                 out = subprocess.run(args, check=True, capture_output=True, text=True).stdout
                 ids.append(out.strip().split(";")[0])
                 print(f"Submitted batch job {ids[-1]}")
+                # written per job, so a sweep that dies midway keeps the jobs it submitted
+                os.makedirs(os.path.dirname(LEDGER), exist_ok=True)
+                with open(LEDGER, "a") as f:
+                    now = datetime.now().isoformat(timespec="seconds")
+                    f.write(f"{ids[-1]}\t{now}\t{cfg.script_with_args}{' ' + combo if combo else ''}\n")
     except subprocess.CalledProcessError as e:
         print(f"Script exited with error: {e.returncode}")
         print(e.stderr, end="")
