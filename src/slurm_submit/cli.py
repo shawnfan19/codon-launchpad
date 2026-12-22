@@ -174,8 +174,8 @@ def ledger(args: list[str]) -> None:
             os.remove(LEDGER)
         print(f"cleared {LEDGER}")
         return
-    if args != ["print"]:
-        sys.exit("usage: submit ledger print | submit ledger clear")
+    if args != ["print"] and not (args[:1] == ["remove"] and len(args) > 1):
+        sys.exit("usage: submit ledger print | submit ledger remove <job id> ... | submit ledger clear")
 
     jobs = []
     if os.path.exists(LEDGER):
@@ -183,6 +183,17 @@ def ledger(args: list[str]) -> None:
             jobs = [line.rstrip("\n").split("\t", 2) for line in f if line.strip()]
     if not jobs:
         print("ledger is empty")
+        return
+
+    if args[0] == "remove":
+        ids = set(args[1:])
+        missing = ids - {j[0] for j in jobs}
+        if missing:
+            sys.exit(f"nothing removed, not in the ledger: {' '.join(sorted(missing))}")
+        jobs = [j for j in jobs if j[0] not in ids]
+        with open(LEDGER, "w") as f:
+            f.writelines("\t".join(j) + "\n" for j in jobs)
+        print(f"removed {len(ids)}, {len(jobs)} left in the ledger")
         return
 
     # -X: one row per job, no steps; -j alone searches the whole accounting history
