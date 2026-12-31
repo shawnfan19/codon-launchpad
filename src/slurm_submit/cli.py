@@ -51,6 +51,8 @@ class RunConfig:
     gpu: bool = True
     gpu_num: int = 1
     gpu_type: None | str = None
+    # environment to activate instead of the .env's PYTHON_ENV
+    env: Optional[str] = None
     cuda_version: str = "11.8.0"
     partition: Optional[str] = None
     exclude: Optional[str] = None
@@ -303,10 +305,11 @@ def main():
             "set -a\n",
             "source .env\n",
             "set +a\n",
+            f"PYTHON_ENV={cfg.env}\n" if cfg.env else "",
             f"module load cuda/{cfg.cuda_version}\n",
             f"echo 'activate env:'\n",
             f"echo $PYTHON_ENV\n",
-            f"micromamba activate $PYTHON_ENV\n",
+            f"micromamba activate $PYTHON_ENV || exit 1\n",
             command + " \"$@\"\n"
         ]
 
